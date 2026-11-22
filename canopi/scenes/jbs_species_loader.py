@@ -625,6 +625,7 @@ def load_jbs_scene_groups(
         LAI_r=float(LAI_r), std_LAI=std_LAI,
         LAI_Max=float(LAI_Max), P_LAI=float(P_LAI),
         n_leaf_norm=float(n_leaf_norm),
+        per_leaf_radius=True,           # group radii, std_LAI = 0
     )
 
     # ── Wood ────────────────────────────────────────────────────────────────

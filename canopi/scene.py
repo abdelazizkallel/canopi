@@ -78,6 +78,12 @@ class Scene:
     voxel_lai_mean: Optional[np.ndarray] = None   # (nv,) mean LAI density [m²/m³]
     voxel_lai_std:  Optional[np.ndarray] = None   # (nv,) std LAI density
 
+    # ── Fixed per-leaf radii (JBS loaders) ───────────────────────────────────
+    # True: every leaf keeps its own radius leaf_radius[i] in the derivative kernels, and the
+    # fictive weight of each leaf is taken at its own area (canopi.gpu._lai_r_arg; needs
+    # std_LAI = 0). False: the derivative kernels draw every leaf from LAI_r and std_LAI.
+    per_leaf_radius: bool = False
+
     @property
     def n_leaf(self) -> int:
         return len(self.leaf_pos)
@@ -88,7 +94,10 @@ class Scene:
 
         Leaf LAI_i ~ N(LAI_r, std_LAI²) clipped to [0, ∞).
         radius_i = sqrt(LAI_i / π).
+        Scenes with fixed per-leaf radii (per_leaf_radius) keep them.
         """
+        if getattr(self, "per_leaf_radius", False):
+            return
         LAI_vals = np.maximum(
             self.LAI_r + self.std_LAI * rng.standard_normal(self.n_leaf),
             0.0,

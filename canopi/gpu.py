@@ -179,6 +179,15 @@ if GPU_AVAILABLE:
             return _q_dq_ln(n_v, LAI_r, sigma_ln)
         return _q_dq(n_v, LAI_r, std_LAI)
 
+    @cuda.jit(device=True)
+    def _lai_q(LAI_r, leaf_radius, i):
+        """Disk area of the q step for leaf i: the scene's LAI_r, or the leaf's own area pi r_i^2
+        when every leaf keeps its own fixed radius (LAI_r = -1, see _lai_r_arg)."""
+        if LAI_r >= 0.0:
+            return LAI_r
+        r = leaf_radius[i]
+        return 3.141592653589793 * r * r
+
     # ── Linear search (no Python dicts/sets in CUDA) ──────────────────────────
 
     @cuda.jit(device=True)
@@ -267,7 +276,7 @@ if GPU_AVAILABLE:
                      photon_id, global_seed, P_LAI,
                      voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
                      out_idx, out_Hx, out_Hy, out_Hz, out_nv,
-                     periodic_xy):
+                     periodic_xy, z_top):
         """
         DDA ray traversal — returns True if a real leaf was hit.
 
@@ -287,10 +296,10 @@ if GPU_AVAILABLE:
         else:
             _Px = min(max(Px, 0.0), Lx - 1e-8)
             _Py = min(max(Py, 0.0), Ly - 1e-8)
-        _Pz    = min(max(Pz, -mvz * vs + 1e-8), -1e-8)
+        _Pz    = min(max(Pz, -mvz * vs + 1e-8), z_top - 1e-8)
         cur_i  = min(int(_Px / vs), mvx - 1)
         cur_j  = min(int(_Py / vs), mvy - 1)
-        cur_k  = min(int(math.fabs(_Pz) / vs), mvz - 1)
+        cur_k  = 0 if _Pz > 0.0 else min(int(-_Pz / vs), mvz - 1)
         cur_px = _Px;  cur_py = _Py;  cur_pz = _Pz
         max_steps = (mvx + mvy + mvz) * 4 + 20
 
@@ -339,8 +348,8 @@ if GPU_AVAILABLE:
                 if ty > 1e-8 and ty < t_min: t_min = ty; step_axis = 2; ni = cur_i; nj = cur_j + ey; nk = cur_k
             if math.fabs(vz) > 1e-12:
                 ez = -1 if vz > 0 else 1
-                tz = math.fabs((cur_k + (1 if ez > 0 else 0))*vs - math.fabs(cur_pz)) / math.fabs(vz)
-                if tz < 1e-8: tz = math.fabs((cur_k + (1 if ez > 0 else 0) + ez)*vs - math.fabs(cur_pz)) / math.fabs(vz)
+                tz = math.fabs((cur_k + (1 if ez > 0 else 0))*vs - (z_top if (ez < 0 and cur_k == 0) else 0.0) + cur_pz) / math.fabs(vz)
+                if tz < 1e-8: tz = math.fabs((cur_k + (1 if ez > 0 else 0) + ez)*vs + cur_pz) / math.fabs(vz)
                 if tz > 1e-8 and tz < t_min: t_min = tz; step_axis = 3; ni = cur_i; nj = cur_j; nk = cur_k + ez
             if nk < 0 or nk >= mvz:
                 break
@@ -388,6 +397,7 @@ if GPU_AVAILABLE:
         edg_ids, edg_nvs, edg_ohs, n_edg,      # edge    leaves (r ≤ nv < edge_r_thresh)
         edge_r_thresh,
         LAI_r, std_LAI, use_lognormal, sigma_ln, # per-photon radius distribution params
+        z_top,
     ):
         """
         DDA forward traversal that simultaneously:
@@ -415,10 +425,10 @@ if GPU_AVAILABLE:
         else:
             _Px = min(max(Px, 0.0), Lx - 1e-8)
             _Py = min(max(Py, 0.0), Ly - 1e-8)
-        _Pz    = min(max(Pz, -mvz * vs + 1e-8), -1e-8)
+        _Pz    = min(max(Pz, -mvz * vs + 1e-8), z_top - 1e-8)
         cur_i  = min(int(_Px / vs), mvx - 1)
         cur_j  = min(int(_Py / vs), mvy - 1)
-        cur_k  = min(int(math.fabs(_Pz) / vs), mvz - 1)
+        cur_k  = 0 if _Pz > 0.0 else min(int(-_Pz / vs), mvz - 1)
         cur_px = _Px
         cur_py = _Py
         cur_pz = _Pz
@@ -457,7 +467,9 @@ if GPU_AVAILABLE:
                 MHz = -ptz + OH*vz
                 nv  = math.sqrt(MHx*MHx + MHy*MHy + MHz*MHz)
 
-                if use_lognormal:
+                if LAI_r < 0.0:                     # each leaf keeps its own radius (_lai_r_arg)
+                    r_i = leaf_radius[i]
+                elif use_lognormal:
                     r_i = _leaf_radius_draw_ln(photon_id, i, global_seed, LAI_r, sigma_ln)
                 else:
                     r_i = _leaf_radius_draw(photon_id, i, global_seed, LAI_r, std_LAI)
@@ -498,8 +510,8 @@ if GPU_AVAILABLE:
                 if ty > 1e-8 and ty < t_min: t_min = ty; step_axis = 2; ni = cur_i; nj = cur_j + ey; nk = cur_k
             if math.fabs(vz) > 1e-12:
                 ez = -1 if vz > 0 else 1
-                tz = math.fabs((cur_k + (1 if ez > 0 else 0))*vs - math.fabs(cur_pz)) / math.fabs(vz)
-                if tz < 1e-8: tz = math.fabs((cur_k + (1 if ez > 0 else 0) + ez)*vs - math.fabs(cur_pz)) / math.fabs(vz)
+                tz = math.fabs((cur_k + (1 if ez > 0 else 0))*vs - (z_top if (ez < 0 and cur_k == 0) else 0.0) + cur_pz) / math.fabs(vz)
+                if tz < 1e-8: tz = math.fabs((cur_k + (1 if ez > 0 else 0) + ez)*vs + cur_pz) / math.fabs(vz)
                 if tz > 1e-8 and tz < t_min: t_min = tz; step_axis = 3; ni = cur_i; nj = cur_j; nk = cur_k + ez
             if nk < 0 or nk >= mvz:
                 break
@@ -590,6 +602,7 @@ if GPU_AVAILABLE:
         edge_r_thresh,
         LAI_r, std_LAI, use_lognormal, sigma_ln,
         leaf_species_arr, P_LAI_sp_arr,
+        z_top,
     ):
         contact = False;  min_dis = 1e18;  accumulated_t = 0.0
         Lx = mvx * vs;  Ly = mvy * vs
@@ -601,10 +614,10 @@ if GPU_AVAILABLE:
         else:
             _Px = min(max(Px, 0.0), Lx - 1e-8)
             _Py = min(max(Py, 0.0), Ly - 1e-8)
-        _Pz    = min(max(Pz, -mvz * vs + 1e-8), -1e-8)
+        _Pz    = min(max(Pz, -mvz * vs + 1e-8), z_top - 1e-8)
         cur_i  = min(int(_Px / vs), mvx - 1)
         cur_j  = min(int(_Py / vs), mvy - 1)
-        cur_k  = min(int(math.fabs(_Pz) / vs), mvz - 1)
+        cur_k  = 0 if _Pz > 0.0 else min(int(-_Pz / vs), mvz - 1)
         cur_px = _Px;  cur_py = _Py;  cur_pz = _Pz
         max_steps = (mvx + mvy + mvz) * 4 + 20
         n_fic[0] = 0;  n_edg[0] = 0
@@ -630,7 +643,9 @@ if GPU_AVAILABLE:
                     continue
                 MHx = -ptx + OH*vx;  MHy = -pty + OH*vy;  MHz = -ptz + OH*vz
                 nv  = math.sqrt(MHx*MHx + MHy*MHy + MHz*MHz)
-                if use_lognormal:
+                if LAI_r < 0.0:                     # each leaf keeps its own radius (_lai_r_arg)
+                    r_i = leaf_radius[i]
+                elif use_lognormal:
                     r_i = _leaf_radius_draw_ln(photon_id, i, global_seed, LAI_r, sigma_ln)
                 else:
                     r_i = _leaf_radius_draw(photon_id, i, global_seed, LAI_r, std_LAI)
@@ -663,8 +678,8 @@ if GPU_AVAILABLE:
                 if ty > 1e-8 and ty < t_min: t_min = ty; ni = cur_i; nj = cur_j + ey; nk = cur_k
             if math.fabs(vz) > 1e-12:
                 ez = -1 if vz > 0 else 1
-                tz = math.fabs((cur_k+(1 if ez>0 else 0))*vs - math.fabs(cur_pz)) / math.fabs(vz)
-                if tz < 1e-8: tz = math.fabs((cur_k+(1 if ez>0 else 0)+ez)*vs - math.fabs(cur_pz)) / math.fabs(vz)
+                tz = math.fabs((cur_k+(1 if ez>0 else 0))*vs - (z_top if (ez < 0 and cur_k == 0) else 0.0) + cur_pz) / math.fabs(vz)
+                if tz < 1e-8: tz = math.fabs((cur_k+(1 if ez>0 else 0)+ez)*vs + cur_pz) / math.fabs(vz)
                 if tz > 1e-8 and tz < t_min: t_min = tz; ni = cur_i; nj = cur_j; nk = cur_k + ez
             if nk < 0 or nk >= mvz:
                 break
@@ -743,6 +758,7 @@ if GPU_AVAILABLE:
         nee_edg_ids, nee_edg_nvs, n_nedg,
         edge_r_thresh,
         LAI_r, std_LAI, use_lognormal, sigma_ln, # per-photon radius distribution params
+        z_top,
     ):
         """
         NEE ray from (Hx,Hy,Hz) toward obs direction (ox,oy,oz).
@@ -764,11 +780,11 @@ if GPU_AVAILABLE:
         else:
             _Px = min(max(Hx, 0.0), Lx - EPS)
             _Py = min(max(Hy, 0.0), Ly - EPS)
-        _Pz = min(max(Hz, -vs * mvz + EPS), -EPS)
+        _Pz = min(max(Hz, -vs * mvz + EPS), z_top - EPS)
 
         cur_i  = min(int(_Px / vs), mvx - 1)
         cur_j  = min(int(_Py / vs), mvy - 1)
-        cur_k  = min(int(math.fabs(_Pz) / vs), mvz - 1)
+        cur_k  = 0 if _Pz > 0.0 else min(int(-_Pz / vs), mvz - 1)
         cur_px = _Px;  cur_py = _Py;  cur_pz = _Pz
         max_steps = (mvx + mvy + mvz) * 4 + 20
 
@@ -797,7 +813,9 @@ if GPU_AVAILABLE:
                 MHx2 = -ptx + OH*ox;  MHy2 = -pty + OH*oy;  MHz2 = -ptz + OH*oz
                 nv = math.sqrt(MHx2*MHx2 + MHy2*MHy2 + MHz2*MHz2)
 
-                if use_lognormal:
+                if LAI_r < 0.0:                     # each leaf keeps its own radius (_lai_r_arg)
+                    r_i = leaf_radius[i]
+                elif use_lognormal:
                     r_i = _leaf_radius_draw_ln(photon_id, i, global_seed, LAI_r, sigma_ln)
                 else:
                     r_i = _leaf_radius_draw(photon_id, i, global_seed, LAI_r, std_LAI)
@@ -834,8 +852,8 @@ if GPU_AVAILABLE:
                 if ty > 1e-8 and ty < t_min: t_min = ty; step_axis = 2; ni = cur_i; nj = cur_j + ey; nk = cur_k
             if math.fabs(oz) > 1e-12:
                 ez = -1 if oz > 0 else 1
-                tz = math.fabs((cur_k + (1 if ez > 0 else 0))*vs - math.fabs(cur_pz)) / math.fabs(oz)
-                if tz < 1e-8: tz = math.fabs((cur_k + (1 if ez > 0 else 0) + ez)*vs - math.fabs(cur_pz)) / math.fabs(oz)
+                tz = math.fabs((cur_k + (1 if ez > 0 else 0))*vs - (z_top if (ez < 0 and cur_k == 0) else 0.0) + cur_pz) / math.fabs(oz)
+                if tz < 1e-8: tz = math.fabs((cur_k + (1 if ez > 0 else 0) + ez)*vs + cur_pz) / math.fabs(oz)
                 if tz > 1e-8 and tz < t_min: t_min = tz; step_axis = 3; ni = cur_i; nj = cur_j; nk = cur_k + ez
             if nk < 0 or nk >= mvz:
                 break
@@ -879,6 +897,7 @@ if GPU_AVAILABLE:
         nee_edg_ids, nee_edg_nvs, n_nedg,
         edge_r_thresh,
         LAI_r, std_LAI, use_lognormal, sigma_ln, # per-photon radius distribution params
+        z_top,
     ):
         """
         NEE ray from (Hx,Hy,Hz) toward obs direction (ox,oy,oz).
@@ -905,11 +924,11 @@ if GPU_AVAILABLE:
         else:
             _Px = min(max(Hx, 0.0), Lx - EPS)
             _Py = min(max(Hy, 0.0), Ly - EPS)
-        _Pz = min(max(Hz, -vs * mvz + EPS), -EPS)
+        _Pz = min(max(Hz, -vs * mvz + EPS), z_top - EPS)
 
         cur_i  = min(int(_Px / vs), mvx - 1)
         cur_j  = min(int(_Py / vs), mvy - 1)
-        cur_k  = min(int(math.fabs(_Pz) / vs), mvz - 1)
+        cur_k  = 0 if _Pz > 0.0 else min(int(-_Pz / vs), mvz - 1)
         cur_px = _Px;  cur_py = _Py;  cur_pz = _Pz
         max_steps = (mvx + mvy + mvz) * 4 + 20
 
@@ -938,7 +957,9 @@ if GPU_AVAILABLE:
                 MHx2 = -ptx + OH*ox;  MHy2 = -pty + OH*oy;  MHz2 = -ptz + OH*oz
                 nv = math.sqrt(MHx2*MHx2 + MHy2*MHy2 + MHz2*MHz2)
 
-                if use_lognormal:
+                if LAI_r < 0.0:                     # each leaf keeps its own radius (_lai_r_arg)
+                    r_i = leaf_radius[i]
+                elif use_lognormal:
                     r_i = _leaf_radius_draw_ln(photon_id, i, global_seed, LAI_r, sigma_ln)
                 else:
                     r_i = _leaf_radius_draw(photon_id, i, global_seed, LAI_r, std_LAI)
@@ -978,8 +999,8 @@ if GPU_AVAILABLE:
                 if ty > 1e-8 and ty < t_min: t_min = ty; step_axis = 2; ni = cur_i; nj = cur_j + ey; nk = cur_k
             if math.fabs(oz) > 1e-12:
                 ez = -1 if oz > 0 else 1
-                tz = math.fabs((cur_k + (1 if ez > 0 else 0))*vs - math.fabs(cur_pz)) / math.fabs(oz)
-                if tz < 1e-8: tz = math.fabs((cur_k + (1 if ez > 0 else 0) + ez)*vs - math.fabs(cur_pz)) / math.fabs(oz)
+                tz = math.fabs((cur_k + (1 if ez > 0 else 0))*vs - (z_top if (ez < 0 and cur_k == 0) else 0.0) + cur_pz) / math.fabs(oz)
+                if tz < 1e-8: tz = math.fabs((cur_k + (1 if ez > 0 else 0) + ez)*vs + cur_pz) / math.fabs(oz)
                 if tz > 1e-8 and tz < t_min: t_min = tz; step_axis = 3; ni = cur_i; nj = cur_j; nk = cur_k + ez
             if nk < 0 or nk >= mvz:
                 break
@@ -1018,7 +1039,7 @@ if GPU_AVAILABLE:
         voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
         obs_vx, obs_vy, obs_vz,
         sun_vx, sun_vy, sun_vz,
-        rho, tau, rsoil, max_depth, z_bottom,
+        rho, tau, rsoil, max_depth, z_bottom, z_top,
         P_LAI, global_seed,
         periodic_xy,
         start_x, start_y,
@@ -1040,6 +1061,11 @@ if GPU_AVAILABLE:
 
         Px = start_x[n];  Py = start_y[n];  Pz = 0.0
         vx = sun_vx;      vy = sun_vy;      vz = sun_vz
+        if z_top > 0.0 and vz < -1e-12:   # enter above the leaves that stick out of the grid top
+            t_up = z_top / (-vz)          # (same ray: it still crosses z = 0 at start_x, start_y)
+            qx = Px - vx * t_up;  qy = Py - vy * t_up
+            if periodic_xy or (qx >= 0.0 and qx < mvx * vs and qy >= 0.0 and qy < mvy * vs):
+                Px = qx;  Py = qy;  Pz = z_top
         origin = -1;  energy = 1.0;  depth = 0
 
         while energy > 1e-5 and depth < max_depth:
@@ -1051,7 +1077,7 @@ if GPU_AVAILABLE:
                 leaf_radius, n, global_seed, P_LAI,
                 voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
                 out_idx, out_Hx, out_Hy, out_Hz, out_nv,
-                periodic_xy,
+                periodic_xy, z_top,
             )
 
             if hit:
@@ -1082,7 +1108,7 @@ if GPU_AVAILABLE:
                         leaf_radius, n, global_seed, P_LAI,
                         voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
                         vis_idx, vis_Hx, vis_Hy, vis_Hz, vis_nv,
-                        periodic_xy,
+                        periodic_xy, z_top,
                     )
                     if not blocked:
                         cuda.atomic.add(lum_out, (n, io), energy * f * norm_fac)
@@ -1132,7 +1158,7 @@ if GPU_AVAILABLE:
                         leaf_radius, n, global_seed, P_LAI,
                         voxel_count,voxel_leaves,vs,mvx,mvy,mvz,
                         vis_idx2,vis_Hx2,vis_Hy2,vis_Hz2,vis_nv2,
-                        periodic_xy,
+                        periodic_xy, z_top,
                     )
                     if not blocked2:
                         cuda.atomic.add(lum_out,(n,io),energy*rsoil/3.14159265)
@@ -1156,7 +1182,7 @@ if GPU_AVAILABLE:
         voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
         obs_vx, obs_vy, obs_vz,
         sun_vx, sun_vy, sun_vz,
-        rho, tau, rsoil, max_depth, z_bottom,
+        rho, tau, rsoil, max_depth, z_bottom, z_top,
         global_seed,
         periodic_xy,
         start_x, start_y,
@@ -1252,6 +1278,11 @@ if GPU_AVAILABLE:
         # ── Path state ────────────────────────────────────────────────────────
         Px = start_x[n];  Py = start_y[n];  Pz = 0.0
         vx = sun_vx;      vy = sun_vy;      vz = sun_vz
+        if z_top > 0.0 and vz < -1e-12:   # enter above the leaves that stick out of the grid top
+            t_up = z_top / (-vz)          # (same ray: it still crosses z = 0 at start_x, start_y)
+            qx = Px - vx * t_up;  qy = Py - vy * t_up
+            if periodic_xy or (qx >= 0.0 and qx < mvx * vs and qy >= 0.0 and qy < mvy * vs):
+                Px = qx;  Py = qy;  Pz = z_top
         origin = -1;  energy = 1.0;  depth = 0;  K_local = 0
 
         # ═════════════════════════════════════════════════════════════════════
@@ -1269,7 +1300,7 @@ if GPU_AVAILABLE:
                 seg_fic_ids, seg_fic_nvs, seg_fic_ohs, n_sfic,
                 seg_edg_ids, seg_edg_nvs, seg_edg_ohs, n_sedg,
                 edge_r_thresh,
-                LAI_r, std_LAI, use_lognormal, sigma_ln,
+                LAI_r, std_LAI, use_lognormal, sigma_ln, z_top,
             )
 
             # ── 2. Merge segment sets into running fwd accumulators ────────
@@ -1331,7 +1362,7 @@ if GPU_AVAILABLE:
                         nee_fic_ids, nee_fic_nvs, n_nfic,
                         nee_edg_ids, nee_edg_nvs, n_nedg,
                         edge_r_thresh,
-                        LAI_r, std_LAI, use_lognormal, sigma_ln,
+                        LAI_r, std_LAI, use_lognormal, sigma_ln, z_top,
                     )
                     if not visible:
                         continue
@@ -1402,10 +1433,10 @@ if GPU_AVAILABLE:
                     # d_fic = ref/LAI_Max * (|H|/P - Σ_{k∈B\H} q_k/(1-P·q_k))
                     sum_q_nc = 0.0
                     for k in range(n_bfic):
-                        q_k, _ = _q_dq_any(b_fic_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, _ = _q_dq_any(b_fic_nvs[k], _lai_q(LAI_r, leaf_radius, b_fic_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_q_nc += q_k / max(1.0 - P_LAI * q_k, EPS)
                     for k in range(n_bnH):
-                        q_k, _ = _q_dq_any(bnH_edg_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, _ = _q_dq_any(bnH_edg_nvs[k], _lai_q(LAI_r, leaf_radius, bnH_edg_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_q_nc += q_k / max(1.0 - P_LAI * q_k, EPS)
 
                     d_fic = ref / LAI_Max * (n_H_now / P_LAI - sum_q_nc)
@@ -1418,18 +1449,18 @@ if GPU_AVAILABLE:
                     # B_term = Σ_{k∈B\H} P·dq/(1-P·q)
                     sum_B = 0.0
                     for k in range(n_bfic):
-                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], _lai_q(LAI_r, leaf_radius, b_fic_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_B += P_LAI * dq_k / max(1.0 - P_LAI * q_k, EPS)
                     for k in range(n_bnH):
-                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], _lai_q(LAI_r, leaf_radius, bnH_edg_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_B += P_LAI * dq_k / max(1.0 - P_LAI * q_k, EPS)
 
                     # H_term and HB_term split on HB_in_B flag
                     sum_H = 0.0;  sum_HB = 0.0
                     for ci in range(n_H_now):
-                        q_H, dq_H = _q_dq_any(H_nvs[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_H, dq_H = _q_dq_any(H_nvs[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                         if HB_in_B[ci]:
-                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                             denom = q_H - q_B
                             if math.fabs(denom) > EPS:
                                 sum_HB += (dq_H - dq_B) / denom
@@ -1493,7 +1524,7 @@ if GPU_AVAILABLE:
                         nee_fic_ids, nee_fic_nvs, n_nfic,
                         nee_edg_ids, nee_edg_nvs, n_nedg,
                         edge_r_thresh,
-                        LAI_r, std_LAI, use_lognormal, sigma_ln,
+                        LAI_r, std_LAI, use_lognormal, sigma_ln, z_top,
                     )
                     if not visible:
                         continue
@@ -1559,10 +1590,10 @@ if GPU_AVAILABLE:
                     # Fictive estimator — soil
                     sum_q_nc = 0.0
                     for k in range(n_bfic):
-                        q_k, _ = _q_dq_any(b_fic_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, _ = _q_dq_any(b_fic_nvs[k], _lai_q(LAI_r, leaf_radius, b_fic_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_q_nc += q_k / max(1.0 - P_LAI * q_k, EPS)
                     for k in range(n_bnH):
-                        q_k, _ = _q_dq_any(bnH_edg_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, _ = _q_dq_any(bnH_edg_nvs[k], _lai_q(LAI_r, leaf_radius, bnH_edg_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_q_nc += q_k / max(1.0 - P_LAI * q_k, EPS)
 
                     d_fic = ref / LAI_Max * (n_H_soil / P_LAI - sum_q_nc)
@@ -1574,17 +1605,17 @@ if GPU_AVAILABLE:
                     # Edge estimator — soil
                     sum_B = 0.0
                     for k in range(n_bfic):
-                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], _lai_q(LAI_r, leaf_radius, b_fic_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_B += P_LAI * dq_k / max(1.0 - P_LAI * q_k, EPS)
                     for k in range(n_bnH):
-                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], _lai_q(LAI_r, leaf_radius, bnH_edg_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_B += P_LAI * dq_k / max(1.0 - P_LAI * q_k, EPS)
 
                     sum_H = 0.0;  sum_HB = 0.0
                     for ci in range(n_H_soil):
-                        q_H, dq_H = _q_dq_any(H_nvs[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_H, dq_H = _q_dq_any(H_nvs[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                         if HB_in_B[ci]:
-                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                             denom = q_H - q_B
                             if math.fabs(denom) > EPS:
                                 sum_HB += (dq_H - dq_B) / denom
@@ -1623,7 +1654,7 @@ if GPU_AVAILABLE:
         voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
         ox, oy, oz,
         sun_vx, sun_vy, sun_vz,
-        rho, tau, rsoil, max_depth, z_bottom,
+        rho, tau, rsoil, max_depth, z_bottom, z_top,
         P_LAI, global_seed,
         periodic_xy,
         start_x, start_y,
@@ -1644,6 +1675,11 @@ if GPU_AVAILABLE:
 
         Px = start_x[n];  Py = start_y[n];  Pz = 0.0
         vx = -ox;  vy = -oy;  vz = -oz          # reversed observer → into canopy
+        if z_top > 0.0 and vz < -1e-12:   # enter above the leaves that stick out of the grid top
+            t_up = z_top / (-vz)          # (same ray: it still crosses z = 0 at start_x, start_y)
+            qx = Px - vx * t_up;  qy = Py - vy * t_up
+            if periodic_xy or (qx >= 0.0 and qx < mvx * vs and qy >= 0.0 and qy < mvy * vs):
+                Px = qx;  Py = qy;  Pz = z_top
         origin = -1;  energy = 1.0;  depth = 0
 
         nex = -sun_vx;  ney = -sun_vy;  nez = -sun_vz   # toward sun source
@@ -1658,7 +1694,7 @@ if GPU_AVAILABLE:
                 leaf_radius, n, global_seed, P_LAI,
                 voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
                 out_idx, out_Hx, out_Hy, out_Hz, out_nv,
-                periodic_xy,
+                periodic_xy, z_top,
             )
 
             if hit:
@@ -1683,7 +1719,7 @@ if GPU_AVAILABLE:
                     leaf_radius, n, global_seed, P_LAI,
                     voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
                     vis_idx, vis_Hx, vis_Hy, vis_Hz, vis_nv,
-                    periodic_xy,
+                    periodic_xy, z_top,
                 )
                 if not blocked:
                     cuda.atomic.add(lum_col, n, energy * f * norm_fac)
@@ -1730,7 +1766,7 @@ if GPU_AVAILABLE:
                     leaf_radius, n, global_seed, P_LAI,
                     voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
                     vis_idx2, vis_Hx2, vis_Hy2, vis_Hz2, vis_nv2,
-                    periodic_xy,
+                    periodic_xy, z_top,
                 )
                 if not blocked2:
                     cuda.atomic.add(lum_col, n, energy * rsoil / 3.14159265)
@@ -1757,7 +1793,7 @@ if GPU_AVAILABLE:
         voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
         ox, oy, oz,
         sun_vx, sun_vy, sun_vz,
-        rho, tau, rsoil, max_depth, z_bottom,
+        rho, tau, rsoil, max_depth, z_bottom, z_top,
         global_seed,
         periodic_xy,
         start_x, start_y,
@@ -1824,6 +1860,11 @@ if GPU_AVAILABLE:
 
         Px = start_x[n];  Py = start_y[n];  Pz = 0.0
         vx = -ox;  vy = -oy;  vz = -oz
+        if z_top > 0.0 and vz < -1e-12:   # enter above the leaves that stick out of the grid top
+            t_up = z_top / (-vz)          # (same ray: it still crosses z = 0 at start_x, start_y)
+            qx = Px - vx * t_up;  qy = Py - vy * t_up
+            if periodic_xy or (qx >= 0.0 and qx < mvx * vs and qy >= 0.0 and qy < mvy * vs):
+                Px = qx;  Py = qy;  Pz = z_top
         origin = -1;  energy = 1.0;  depth = 0
 
         nex = -sun_vx;  ney = -sun_vy;  nez = -sun_vz
@@ -1843,7 +1884,7 @@ if GPU_AVAILABLE:
                 seg_fic_ids, seg_fic_nvs, seg_fic_ohs, n_sfic,
                 seg_edg_ids, seg_edg_nvs, seg_edg_ohs, n_sedg,
                 edge_r_thresh,
-                LAI_r, std_LAI, use_lognormal, sigma_ln,
+                LAI_r, std_LAI, use_lognormal, sigma_ln, z_top,
             )
 
             # ── 2. Merge segment sets into running fwd accumulators ───────
@@ -1898,7 +1939,7 @@ if GPU_AVAILABLE:
                     nee_fic_ids, nee_fic_nvs, n_nfic,
                     nee_edg_ids, nee_edg_nvs, n_nedg,
                     edge_r_thresh,
-                    LAI_r, std_LAI, use_lognormal, sigma_ln,
+                    LAI_r, std_LAI, use_lognormal, sigma_ln, z_top,
                 )
 
                 if visible:
@@ -1959,10 +2000,10 @@ if GPU_AVAILABLE:
                     # ── 6. Fictive estimator ──────────────────────────────
                     sum_q_nc = 0.0
                     for k in range(n_bfic):
-                        q_k, _ = _q_dq_any(b_fic_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, _ = _q_dq_any(b_fic_nvs[k], _lai_q(LAI_r, leaf_radius, b_fic_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_q_nc += q_k / max(1.0 - P_LAI * q_k, EPS)
                     for k in range(n_bnH):
-                        q_k, _ = _q_dq_any(bnH_edg_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, _ = _q_dq_any(bnH_edg_nvs[k], _lai_q(LAI_r, leaf_radius, bnH_edg_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_q_nc += q_k / max(1.0 - P_LAI * q_k, EPS)
 
                     d_fic = ref / LAI_Max * (n_H_now / P_LAI - sum_q_nc)
@@ -1971,17 +2012,17 @@ if GPU_AVAILABLE:
                     # ── 7. Edge estimator ─────────────────────────────────
                     sum_B = 0.0
                     for k in range(n_bfic):
-                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], _lai_q(LAI_r, leaf_radius, b_fic_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_B += P_LAI * dq_k / max(1.0 - P_LAI * q_k, EPS)
                     for k in range(n_bnH):
-                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], _lai_q(LAI_r, leaf_radius, bnH_edg_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_B += P_LAI * dq_k / max(1.0 - P_LAI * q_k, EPS)
 
                     sum_H = 0.0;  sum_HB = 0.0
                     for ci in range(n_H_now):
-                        q_H, dq_H = _q_dq_any(H_nvs[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_H, dq_H = _q_dq_any(H_nvs[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                         if HB_in_B[ci]:
-                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                             denom = q_H - q_B
                             if math.fabs(denom) > EPS:
                                 sum_HB += (dq_H - dq_B) / denom
@@ -2037,7 +2078,7 @@ if GPU_AVAILABLE:
                     nee_fic_ids, nee_fic_nvs, n_nfic,
                     nee_edg_ids, nee_edg_nvs, n_nedg,
                     edge_r_thresh,
-                    LAI_r, std_LAI, use_lognormal, sigma_ln,
+                    LAI_r, std_LAI, use_lognormal, sigma_ln, z_top,
                 )
 
                 if visible:
@@ -2095,10 +2136,10 @@ if GPU_AVAILABLE:
 
                     sum_q_nc = 0.0
                     for k in range(n_bfic):
-                        q_k, _ = _q_dq_any(b_fic_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, _ = _q_dq_any(b_fic_nvs[k], _lai_q(LAI_r, leaf_radius, b_fic_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_q_nc += q_k / max(1.0 - P_LAI * q_k, EPS)
                     for k in range(n_bnH):
-                        q_k, _ = _q_dq_any(bnH_edg_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, _ = _q_dq_any(bnH_edg_nvs[k], _lai_q(LAI_r, leaf_radius, bnH_edg_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_q_nc += q_k / max(1.0 - P_LAI * q_k, EPS)
 
                     d_fic = ref / LAI_Max * (n_H_soil / P_LAI - sum_q_nc)
@@ -2106,17 +2147,17 @@ if GPU_AVAILABLE:
 
                     sum_B = 0.0
                     for k in range(n_bfic):
-                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], _lai_q(LAI_r, leaf_radius, b_fic_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_B += P_LAI * dq_k / max(1.0 - P_LAI * q_k, EPS)
                     for k in range(n_bnH):
-                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], _lai_q(LAI_r, leaf_radius, bnH_edg_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         sum_B += P_LAI * dq_k / max(1.0 - P_LAI * q_k, EPS)
 
                     sum_H = 0.0;  sum_HB = 0.0
                     for ci in range(n_H_soil):
-                        q_H, dq_H = _q_dq_any(H_nvs[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_H, dq_H = _q_dq_any(H_nvs[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                         if HB_in_B[ci]:
-                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                             denom = q_H - q_B
                             if math.fabs(denom) > EPS:
                                 sum_HB += (dq_H - dq_B) / denom
@@ -2150,7 +2191,7 @@ if GPU_AVAILABLE:
         voxel_count, voxel_leaves, vs, mvx, mvy, mvz,
         ox, oy, oz,
         sun_vx, sun_vy, sun_vz,
-        rho, tau, rsoil, max_depth, z_bottom,
+        rho, tau, rsoil, max_depth, z_bottom, z_top,
         global_seed,
         periodic_xy,
         start_x, start_y,
@@ -2247,6 +2288,11 @@ if GPU_AVAILABLE:
 
         Px = start_x[n];  Py = start_y[n];  Pz = 0.0
         vx = -ox;  vy = -oy;  vz = -oz
+        if z_top > 0.0 and vz < -1e-12:   # enter above the leaves that stick out of the grid top
+            t_up = z_top / (-vz)          # (same ray: it still crosses z = 0 at start_x, start_y)
+            qx = Px - vx * t_up;  qy = Py - vy * t_up
+            if periodic_xy or (qx >= 0.0 and qx < mvx * vs and qy >= 0.0 and qy < mvy * vs):
+                Px = qx;  Py = qy;  Pz = z_top
         origin = -1;  energy = 1.0;  depth = 0
 
         nex = -sun_vx;  ney = -sun_vy;  nez = -sun_vz
@@ -2267,7 +2313,7 @@ if GPU_AVAILABLE:
                 seg_edg_ids, seg_edg_nvs, seg_edg_ohs, n_sedg,
                 edge_r_thresh,
                 LAI_r, std_LAI, use_lognormal, sigma_ln,
-                leaf_species, P_LAI_sp,
+                leaf_species, P_LAI_sp, z_top,
             )
 
             # ── 2. Merge segment sets into fwd accumulators ───────────────
@@ -2329,7 +2375,7 @@ if GPU_AVAILABLE:
                     nee_fic_ids, nee_fic_nvs, n_nfic,
                     nee_edg_ids, nee_edg_nvs, n_nedg,
                     edge_r_thresh,
-                    LAI_r, std_LAI, use_lognormal, sigma_ln,
+                    LAI_r, std_LAI, use_lognormal, sigma_ln, z_top,
                 )
 
                 if visible:
@@ -2401,23 +2447,23 @@ if GPU_AVAILABLE:
 
                     for k in range(n_bfic):
                         sp = leaf_species[b_fic_ids[k]]
-                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], _lai_q(LAI_r, leaf_radius, b_fic_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         denom = max(1.0 - P_LAI_sp[sp] * q_k, EPS)
                         sum_q_sp[sp] += q_k / denom
                         sum_B_sp[sp] += P_LAI_sp[sp] * dq_k / denom
 
                     for k in range(n_bnH):
                         sp = leaf_species[bnH_edg_ids[k]]
-                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], _lai_q(LAI_r, leaf_radius, bnH_edg_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         denom = max(1.0 - P_LAI_sp[sp] * q_k, EPS)
                         sum_q_sp[sp] += q_k / denom
                         sum_B_sp[sp] += P_LAI_sp[sp] * dq_k / denom
 
                     for ci in range(n_H_now):
                         sp = leaf_species[H_ids[ci]]
-                        q_H, dq_H = _q_dq_any(H_nvs[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_H, dq_H = _q_dq_any(H_nvs[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                         if HB_in_B[ci]:
-                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                             denom = q_H - q_B
                             if math.fabs(denom) > EPS:
                                 sum_HB_sp[sp] += (dq_H - dq_B) / denom
@@ -2491,7 +2537,7 @@ if GPU_AVAILABLE:
                     nee_fic_ids, nee_fic_nvs, n_nfic,
                     nee_edg_ids, nee_edg_nvs, n_nedg,
                     edge_r_thresh,
-                    LAI_r, std_LAI, use_lognormal, sigma_ln,
+                    LAI_r, std_LAI, use_lognormal, sigma_ln, z_top,
                 )
 
                 if visible:
@@ -2561,23 +2607,23 @@ if GPU_AVAILABLE:
 
                     for k in range(n_bfic):
                         sp = leaf_species[b_fic_ids[k]]
-                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(b_fic_nvs[k], _lai_q(LAI_r, leaf_radius, b_fic_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         denom = max(1.0 - P_LAI_sp[sp] * q_k, EPS)
                         sum_q_sp[sp] += q_k / denom
                         sum_B_sp[sp] += P_LAI_sp[sp] * dq_k / denom
 
                     for k in range(n_bnH):
                         sp = leaf_species[bnH_edg_ids[k]]
-                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_k, dq_k = _q_dq_any(bnH_edg_nvs[k], _lai_q(LAI_r, leaf_radius, bnH_edg_ids[k]), std_LAI, use_lognormal, sigma_ln)
                         denom = max(1.0 - P_LAI_sp[sp] * q_k, EPS)
                         sum_q_sp[sp] += q_k / denom
                         sum_B_sp[sp] += P_LAI_sp[sp] * dq_k / denom
 
                     for ci in range(n_H_soil):
                         sp = leaf_species[H_ids[ci]]
-                        q_H, dq_H = _q_dq_any(H_nvs[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                        q_H, dq_H = _q_dq_any(H_nvs[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                         if HB_in_B[ci]:
-                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], LAI_r, std_LAI, use_lognormal, sigma_ln)
+                            q_B, dq_B = _q_dq_any(HB_nv_B[ci], _lai_q(LAI_r, leaf_radius, H_ids[ci]), std_LAI, use_lognormal, sigma_ln)
                             denom = q_H - q_B
                             if math.fabs(denom) > EPS:
                                 sum_HB_sp[sp] += (dq_H - dq_B) / denom
@@ -2611,6 +2657,37 @@ if GPU_AVAILABLE:
 # ─────────────────────────────────────────────────────────────────────────────
 # Internal helpers: upload scene / obs geometry to device once per call
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _lai_r_arg(scene, use_lognormal=0):
+    """LAI_r passed to the derivative kernels. A scene with `per_leaf_radius = True` (set by the JBS
+    loaders, whose leaves have species or group sizes) keeps every leaf at its own fixed radius `scene.leaf_radius`, as
+    the BRF-only kernels always do; the kernels are told so by LAI_r = -1 (the q step of each leaf is
+    then taken at its own area, `_lai_q`). Default: one disk area LAI_r for every leaf (drawn per
+    photon when std_LAI > 0)."""
+    if getattr(scene, "per_leaf_radius", False):
+        if float(scene.std_LAI) > 0.0 or use_lognormal:
+            raise ValueError("per-leaf radii are fixed: std_LAI must be 0 and leaf_dist gaussian")
+        return -1.0
+    return float(scene.LAI_r)
+
+
+def _z_top(scene):
+    """Height above the grid top (z = 0) of the highest point a leaf can reach: z_c + r_max over the
+    leaves, 0 when every leaf stays below z = 0. Loaders clip leaf centres to z <= 0 (JBS: 2.2 % of
+    the leaves end on z = 0); the kernels extend the top voxel layer up to z_top and start the
+    camera (backward) and sun (forward) rays there, on the same line through (start_x, start_y, 0),
+    so the half of such a disk above z = 0 is seen as well (before: CANOPI vs DART-Lux at nadir
+    -1.9 % red, -1.5 % NIR on the paper's JBS stand)."""
+    if len(scene.leaf_pos) == 0:
+        return 0.0
+    r = float(np.max(scene.leaf_radius))
+    if getattr(scene, "leaf_radius_max", None) is not None and len(scene.leaf_radius_max):
+        r = max(r, float(np.max(scene.leaf_radius_max)))
+    lai_r = max(float(getattr(scene, "LAI_r", 0.0)), 0.0)            # rendered disk area (+ 4 std)
+    r = max(r, math.sqrt((lai_r + 4.0 * max(float(getattr(scene, "std_LAI", 0.0)), 0.0)) / math.pi))
+    zt = float(np.max(scene.leaf_pos[:, 2])) + r
+    return zt + 1e-6 if zt > 0.0 else 0.0
+
 
 def _upload_scene(scene):
     """Transfer read-only scene arrays to GPU.  Returns dict of device arrays."""
@@ -2710,7 +2787,7 @@ def compute_brf_gpu(scene, obs_dirs, vec_sun, N,
         o['ovx'], o['ovy'], o['ovz'],
         float(vec_sun[0]), float(vec_sun[1]), float(vec_sun[2]),
         float(scene.rho), float(scene.tau), float(scene.rsoil),
-        int(max_depth), float(scene.pos_max[2]),
+        int(max_depth), float(scene.pos_max[2]), _z_top(scene),
         float(scene.P_LAI), int(seed),
         periodic_xy,
         d_sx, d_sy, rng_states, d_lum,
@@ -2791,11 +2868,11 @@ def _launch_deriv_kernel(scene, obs_dirs, vec_sun, N,
         o['ovx'], o['ovy'], o['ovz'],
         float(vec_sun[0]), float(vec_sun[1]), float(vec_sun[2]),
         float(scene.rho), float(scene.tau), float(scene.rsoil),
-        int(max_depth), float(scene.pos_max[2]),
+        int(max_depth), float(scene.pos_max[2]), _z_top(scene),
         int(seed), periodic_xy, d_sx, d_sy, rng_states,
         d_lum, d_dfic, d_dedg, d_sumq, d_nH, d_brkt, d_nH_path, d_nF_path,
         d_K_ph, d_drho,
-        float(scene.LAI_r),       float(scene.std_LAI),
+        _lai_r_arg(scene, use_lognormal), float(scene.std_LAI),
         float(scene.LAI_Max),     float(scene.P_LAI),
         float(scene.n_leaf_norm), er,
         use_lognormal, sigma_ln,
@@ -3011,7 +3088,7 @@ def compute_brf_bwd_gpu(scene, obs_dirs, vec_sun, N,
             float(obs_dirs[io, 0]), float(obs_dirs[io, 1]), float(obs_dirs[io, 2]),
             float(vec_sun[0]), float(vec_sun[1]), float(vec_sun[2]),
             float(scene.rho), float(scene.tau), float(scene.rsoil),
-            int(max_depth), float(scene.pos_max[2]),
+            int(max_depth), float(scene.pos_max[2]), _z_top(scene),
             float(scene.P_LAI), int(seed),
             periodic_xy,
             d_sx, d_sy, rng_states, d_col,
@@ -3103,10 +3180,10 @@ def compute_deriv_bwd_gpu(scene, obs_dirs, vec_sun, N,
             float(obs_dirs[io, 0]), float(obs_dirs[io, 1]), float(obs_dirs[io, 2]),
             float(vec_sun[0]), float(vec_sun[1]), float(vec_sun[2]),
             float(scene.rho), float(scene.tau), float(scene.rsoil),
-            int(max_depth), float(scene.pos_max[2]),
+            int(max_depth), float(scene.pos_max[2]), _z_top(scene),
             int(seed), periodic_xy, d_sx, d_sy, rng_states,
             d_col, d_dfic, d_dedg,
-            float(scene.LAI_r),       float(scene.std_LAI),
+            _lai_r_arg(scene, use_lognormal), float(scene.std_LAI),
             float(scene.LAI_Max),     float(scene.P_LAI),
             float(scene.n_leaf_norm), er,
             use_lognormal, sigma_ln,
@@ -3190,11 +3267,11 @@ def compute_deriv_bwd_species_gpu(scene, obs_dirs, vec_sun, N,
             float(obs_dirs[io, 0]), float(obs_dirs[io, 1]), float(obs_dirs[io, 2]),
             float(vec_sun[0]), float(vec_sun[1]), float(vec_sun[2]),
             float(scene.rho), float(scene.tau), float(scene.rsoil),
-            int(max_depth), float(scene.pos_max[2]),
+            int(max_depth), float(scene.pos_max[2]), _z_top(scene),
             int(seed), periodic_xy,
             d_sx, d_sy, rng_states,
             d_col, d_dfic, d_dedg, d_drho,
-            float(scene.LAI_r),       float(scene.std_LAI),
+            _lai_r_arg(scene, use_lognormal), float(scene.std_LAI),
             float(scene.LAI_Max),     float(scene.P_LAI),
             float(scene.n_leaf_norm), er,
             use_lognormal, sigma_ln,
@@ -3431,7 +3508,7 @@ def render_image_bwd_gpu(scene, obs_dir, vec_sun,
         ox, oy, oz,
         float(vec_sun[0]), float(vec_sun[1]), float(vec_sun[2]),
         float(scene.rho), float(scene.tau), float(scene.rsoil),
-        int(max_depth), float(scene.pos_max[2]),
+        int(max_depth), float(scene.pos_max[2]), _z_top(scene),
         float(scene.P_LAI), int(seed),
         periodic_xy,
         d_sx, d_sy, rng_states, d_col,
@@ -3517,11 +3594,11 @@ def render_image_bwd_deriv_gpu(scene, obs_dir, vec_sun,
         ox, oy, oz,
         float(vec_sun[0]), float(vec_sun[1]), float(vec_sun[2]),
         float(scene.rho), float(scene.tau), float(scene.rsoil),
-        int(max_depth), float(scene.pos_max[2]),
+        int(max_depth), float(scene.pos_max[2]), _z_top(scene),
         int(seed), periodic_xy,
         d_sx, d_sy, rng_states,
         d_col, d_dfic, d_dedg,
-        float(scene.LAI_r),       float(scene.std_LAI),
+        _lai_r_arg(scene), float(scene.std_LAI),
         float(scene.LAI_Max),     float(scene.P_LAI),
         float(scene.n_leaf_norm), er,
         np.int32(0), np.float64(0.0),   # use_lognormal=0, sigma_ln=0 (normal/step)
@@ -3661,11 +3738,11 @@ def render_image_bwd_deriv_species_gpu(scene, obs_dir, vec_sun,
         ox, oy, oz,
         float(vec_sun[0]), float(vec_sun[1]), float(vec_sun[2]),
         float(scene.rho), float(scene.tau), float(scene.rsoil),
-        int(max_depth), float(scene.pos_max[2]),
+        int(max_depth), float(scene.pos_max[2]), _z_top(scene),
         int(seed), periodic_xy,
         d_sx, d_sy, rng_states,
         d_col, d_dfic, d_dedg, d_drho,
-        float(scene.LAI_r),       float(scene.std_LAI),
+        _lai_r_arg(scene, use_lognormal), float(scene.std_LAI),
         float(scene.LAI_Max),     float(scene.P_LAI),
         float(scene.n_leaf_norm), er,
         use_lognormal, sigma_ln,

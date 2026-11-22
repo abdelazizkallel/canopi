@@ -28,3 +28,17 @@ def test_more_lai_means_more_leaves():
 def test_p_lai_carried_onto_scene():
     cfg, s = _scene(LAI_eff=0.5)
     assert np.isclose(s.P_LAI, cfg.P_LAI)
+
+
+def test_per_leaf_radius_off_by_default_and_kept():
+    """Fixed per-leaf radii (JBS loaders) survive resample_radii; default scenes resample."""
+    _, s = _scene(LAI_eff=0.5)
+    assert s.per_leaf_radius is False
+    r0 = s.leaf_radius.copy()
+    s.resample_radii(np.random.default_rng(1))
+    assert not np.array_equal(s.leaf_radius, r0)
+    s.per_leaf_radius = True
+    s.leaf_radius[:] = np.linspace(0.02, 0.08, s.n_leaf)
+    r1 = s.leaf_radius.copy()
+    s.resample_radii(np.random.default_rng(2))
+    assert np.array_equal(s.leaf_radius, r1)

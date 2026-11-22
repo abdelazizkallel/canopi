@@ -85,7 +85,7 @@ LX = 105.5115
 LY = 106.1535
 H  = 30.513          #: Canopy Zmax [m]
 LEAF_RADIUS = 0.05   #: Fallback disk radius when species not in SPECIES_LEAF_AREA_M2
-LAI_EFF     = 3.442  #: Total one-sided LAI (RAMI-5 doc); metadata sums to 2.914
+LAI_EFF     = 3.442  #: Total one-sided LAI (RAMI-5 doc); the group table now sums to it
 VOXEL_SIZE  = 1.0    #: target voxel size [m]; loaders default to periodic_voxel_size(LX, LY) ≈ 0.643 m (exact period)
 
 # One-sided leaf area per species [m²] from RAMI-5 HET09_JBS_SUM inventory.
@@ -126,13 +126,13 @@ class SpeciesParams:
 # and optical property lookup.  Mean foliage areas updated to per-species
 # weighted averages from the 18-group inventory (see JBS_GROUPS below).
 JBS_SPECIES: Dict[str, SpeciesParams] = {
-    "BEPE": SpeciesParams("BEPE", 465, 19.0, 23.0, 3.0, 0.55, 0.55, 2.0, 3.0),
-    "TICO": SpeciesParams("TICO", 205, 24.0, 14.0, 2.0, 0.50, 0.50, 2.0, 3.0),
-    "ALGL": SpeciesParams("ALGL", 196, 39.9, 18.0, 2.8, 0.52, 0.48, 1.8, 2.5),
-    "POTR": SpeciesParams("POTR",  78, 67.7, 24.0, 2.8, 0.58, 0.45, 1.5, 2.0),
-    "PIAB": SpeciesParams("PIAB",  39, 92.0, 14.0, 2.0, 0.70, 0.35, 3.0, 2.0),
-    "FREX": SpeciesParams("FREX",  30,121.0, 17.0, 2.8, 0.50, 0.50, 2.2, 3.0),
-    "ACPL": SpeciesParams("ACPL",  16,  9.9, 14.0, 2.0, 0.48, 0.52, 2.0, 3.0),
+    "BEPE": SpeciesParams("BEPE", 465,  36.9, 24.7, 2.3, 0.55, 0.63, 2.0, 3.0),
+    "TICO": SpeciesParams("TICO", 205,  39.6, 14.8, 2.4, 0.50, 0.46, 2.0, 3.0),
+    "ALGL": SpeciesParams("ALGL", 196,  38.1, 22.6, 2.4, 0.52, 0.55, 1.8, 2.5),
+    "POTR": SpeciesParams("POTR",  78,  60.8, 26.4, 2.8, 0.58, 0.69, 1.5, 2.0),
+    "PIAB": SpeciesParams("PIAB",  39,   9.9, 10.9, 1.6, 0.70, 0.17, 3.0, 2.0),
+    "FREX": SpeciesParams("FREX",  30,  20.3, 13.7, 2.2, 0.50, 0.48, 2.2, 3.0),
+    "ACPL": SpeciesParams("ACPL",  16,  13.6, 15.4, 2.2, 0.48, 0.49, 2.0, 3.0),
 }
 
 # ---------------------------------------------------------------------------
@@ -148,26 +148,29 @@ JBS_SPECIES: Dict[str, SpeciesParams] = {
 JBS_GROUPS: Dict[str, SpeciesParams] = {
     # name        n_trees  FA/tree(m2)    H(m)   Rx(m)  rz_f  base_f   α    β
     # H, Rx, base_f from RAMI-5 HET09_JBS_SUM inventory
+    # FA, H, Rx (maximum crown radius), base_f realigned with the RAMI-V tree table on 2026-11-17;
+    # the columns had been shifted by one size class (RAMI lists PIAB first), so 16 of 18 groups
+    # carried the next class's values (stand LAI 2.914 instead of 3.442).
     # base_f = height_to_live_crown / tree_height
     # rz_f kept at species level (no per-group vertical shape data)
-    "ACPL":  SpeciesParams("ACPL",  16,   9.9413, 10.90, 1.60, 0.48, 0.1670, 2.0, 3.0),
-    "BEPE1": SpeciesParams("BEPE1",115,  13.6225, 15.37, 2.23, 0.55, 0.4925, 2.0, 3.0),
-    "BEPE2": SpeciesParams("BEPE2",246,  10.2282, 19.86, 1.95, 0.55, 0.6511, 2.0, 3.0),
-    "BEPE3": SpeciesParams("BEPE3", 92,  32.2435, 25.49, 2.19, 0.55, 0.6446, 2.0, 3.0),
-    "BEPE4": SpeciesParams("BEPE4", 12,  75.3714, 27.99, 3.11, 0.55, 0.5441, 2.0, 3.0),
-    "ALGL1": SpeciesParams("ALGL1", 50,  93.9876, 30.51, 3.56, 0.52, 0.6018, 1.8, 2.5),
-    "ALGL2": SpeciesParams("ALGL2", 97,  12.9206, 19.35, 1.92, 0.52, 0.5240, 1.8, 2.5),
-    "ALGL3": SpeciesParams("ALGL3", 38,  29.3120, 22.58, 2.31, 0.52, 0.5580, 1.8, 2.5),
-    "ALGL4": SpeciesParams("ALGL4", 11,  69.6790, 25.76, 2.78, 0.52, 0.5613, 1.8, 2.5),
-    "FREX":  SpeciesParams("FREX",  30, 120.9830, 27.09, 3.60, 0.50, 0.6257, 2.2, 3.0),
-    "TICO1": SpeciesParams("TICO1", 17,  20.2880, 13.72, 2.25, 0.50, 0.4810, 2.0, 3.0),
-    "TICO2": SpeciesParams("TICO2", 43,   8.8554,  5.91, 2.55, 0.50, 0.3130, 2.0, 3.0),
-    "TICO3": SpeciesParams("TICO3", 63,  18.0730, 11.27, 1.93, 0.50, 0.5262, 2.0, 3.0),
-    "TICO4": SpeciesParams("TICO4", 62,  27.5280, 14.41, 2.38, 0.50, 0.5337, 2.0, 3.0),
-    "TICO5": SpeciesParams("TICO5", 20,  58.3190, 18.34, 2.47, 0.50, 0.4264, 2.0, 3.0),
-    "PIAB":  SpeciesParams("PIAB",  39,  92.0224, 20.70, 2.65, 0.70, 0.3652, 3.0, 2.0),
-    "POTR1": SpeciesParams("POTR1", 61,  37.7483, 25.27, 2.65, 0.58, 0.7269, 1.5, 2.0),
-    "POTR2": SpeciesParams("POTR2", 17, 143.3690, 30.49, 3.15, 0.58, 0.5418, 1.5, 2.0),
+    "ACPL":  SpeciesParams("ACPL",   16,   13.6225, 15.37, 2.23, 0.48, 0.4925, 2.0, 3.0),
+    "BEPE1": SpeciesParams("BEPE1", 115,   10.2282, 19.86, 1.95, 0.55, 0.6511, 2.0, 3.0),
+    "BEPE2": SpeciesParams("BEPE2", 246,   32.2435, 25.49, 2.19, 0.55, 0.6446, 2.0, 3.0),
+    "BEPE3": SpeciesParams("BEPE3",  92,   75.3714, 27.99, 3.11, 0.55, 0.5441, 2.0, 3.0),
+    "BEPE4": SpeciesParams("BEPE4",  12,   93.9876, 30.51, 3.56, 0.55, 0.6018, 2.0, 3.0),
+    "ALGL1": SpeciesParams("ALGL1",  50,   12.9206, 19.35, 1.92, 0.52, 0.5240, 1.8, 2.5),
+    "ALGL2": SpeciesParams("ALGL2",  97,   29.3120, 22.58, 2.31, 0.52, 0.5580, 1.8, 2.5),
+    "ALGL3": SpeciesParams("ALGL3",  38,   69.6790, 25.76, 2.78, 0.52, 0.5613, 1.8, 2.5),
+    "ALGL4": SpeciesParams("ALGL4",  11,  120.9830, 27.09, 3.60, 0.52, 0.6257, 1.8, 2.5),
+    "FREX":  SpeciesParams("FREX",   30,   20.2880, 13.72, 2.25, 0.50, 0.4810, 2.2, 3.0),
+    "TICO1": SpeciesParams("TICO1",  17,    8.8554,  5.91, 2.55, 0.50, 0.3130, 2.0, 3.0),
+    "TICO2": SpeciesParams("TICO2",  43,   18.0730, 11.27, 1.93, 0.50, 0.5262, 2.0, 3.0),
+    "TICO3": SpeciesParams("TICO3",  63,   27.5280, 14.41, 2.38, 0.50, 0.5337, 2.0, 3.0),
+    "TICO4": SpeciesParams("TICO4",  62,   58.3190, 18.34, 2.47, 0.50, 0.4264, 2.0, 3.0),
+    "TICO5": SpeciesParams("TICO5",  20,   92.0224, 20.70, 2.65, 0.50, 0.3652, 2.0, 3.0),
+    "PIAB":  SpeciesParams("PIAB",   39,    9.9413, 10.90, 1.60, 0.70, 0.1670, 3.0, 2.0),
+    "POTR1": SpeciesParams("POTR1",  61,   37.7483, 25.27, 2.65, 0.58, 0.7269, 1.5, 2.0),
+    "POTR2": SpeciesParams("POTR2",  17,  143.3690, 30.49, 3.15, 0.58, 0.5418, 1.5, 2.0),
 }
 
 # Maps each group name → parent RAMI species code (for optical properties)
@@ -959,6 +962,7 @@ def load_jbs_scene(
         LAI_Max=float(LAI_Max),
         P_LAI=float(P_LAI),
         n_leaf_norm=float(n_leaf_norm),
+        per_leaf_radius=True,           # species radii, std_LAI = 0
     )
 
     # ── 7. WoodMesh ─────────────────────────────────────────────────────────

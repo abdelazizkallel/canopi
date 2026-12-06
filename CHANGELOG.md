@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1 — 2026-12-06
+
+Release used for the results of the revised paper.
 
 Checked against DART-Lux 5.11 on the JBS stand (identical leaves exported as OBJ): nadir BRF
 agrees to -0.14 % (665 nm) and +0.02 % (866 nm), and to about 1 % over the principal and cross
@@ -66,6 +68,11 @@ it agrees to -0.13 % and -0.71 % with the group leaf radii (`per_leaf_radius`, 5
 - Species-aware shadow ray (`species_shadow`, `CANOPI_SPECIES_SHADOW`), default off.
 - H∩B blocking distance merged with min (Eq. 28), CPU and GPU; edge estimator only.
 - `canopi.scenes.spheres`: the spherical-crown stand of the paper.
+
+### Changed
+
+- Species POTR is labelled *Populus tremula* (European aspen), as in the RAMI-V leaf files, in
+  the paper figure scripts and the JBS loader (was *P. tremuloides*).
 
 ## 1.0.1 — 2026-09-24
 

@@ -44,7 +44,7 @@ LATIN = {
     "BEPE": "B.~pendula",
     "ALGL": "A.~glutinosa",
     "TICO": "T.~cordata",
-    "POTR": "P.~tremuloides",
+    "POTR": "P.~tremula",
     "PIAB": "P.~abies",
     "FREX": "F.~excelsior",
     "ACPL": "A.~platanoides",

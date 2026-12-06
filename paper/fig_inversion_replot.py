@@ -72,7 +72,7 @@ SP_TEX = {
     'BEPE': r'\textit{B.\,pendula}',
     'TICO': r'\textit{T.\,cordata}',
     'ALGL': r'\textit{A.\,glutinosa}',
-    'POTR': r'\textit{P.\,tremuloides}',
+    'POTR': r'\textit{P.\,tremula}',
     'PIAB': r'\textit{P.\,abies}',
     'FREX': r'\textit{F.\,excelsior}',
     'ACPL': r'\textit{A.\,platanoides}',

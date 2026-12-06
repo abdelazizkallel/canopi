@@ -94,7 +94,7 @@ SPECIES_LEAF_AREA_M2: Dict[str, float] = {
     "BEPE": 20.7e-4,   # Betula pendula
     "TICO": 52.5e-4,   # Tilia cordata
     "ALGL": 23.4e-4,   # Alnus glutinosa
-    "POTR": 18.8e-4,   # Populus tremuloides
+    "POTR": 18.8e-4,   # Populus tremula
     "FREX": 176.6e-4,  # Fraxinus excelsior
     "ACPL": 139.6e-4,  # Acer platanoides
     "PIAB": 83.2e-4,   # Picea abies

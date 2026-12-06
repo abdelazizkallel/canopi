@@ -88,7 +88,7 @@ SP_COLOR = {
 }
 SP_FULL = {
     'BEPE':'B. pendula', 'TICO':'T. cordata',  'ALGL':'A. glutinosa',
-    'POTR':'P. tremuloides','PIAB':'P. abies', 'FREX':'F. excelsior',
+    'POTR':'P. tremula','PIAB':'P. abies', 'FREX':'F. excelsior',
     'ACPL':'A. platanoides',
 }
 extent = [0, LX, 0, LY]

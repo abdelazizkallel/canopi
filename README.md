@@ -1,7 +1,7 @@
 # CANOPI
 
 [![CI](https://github.com/abdelazizkallel/canopi/actions/workflows/ci.yml/badge.svg)](https://github.com/abdelazizkallel/canopi/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0-orange.svg)](LICENSE)
 
 **CAN**opy pr**O**babilistic rendering and **I**nversion — a unified probabilistic rendering
 model for canopy reflectance **and its derivatives**, with an inversion engine built into the
@@ -358,7 +358,13 @@ Machine-readable metadata is in [`CITATION.cff`](CITATION.cff).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+From version 1.2, CANOPI is released under the
+[PolyForm Noncommercial License 1.0.0](LICENSE): free for research, teaching, personal study and
+use by universities, public research organisations and government institutions.
+**Commercial use requires a separate licence** — contact the author.
+
+Versions 1.1 and earlier (including the Zenodo release
+[10.5281/zenodo.24891326](https://doi.org/10.5281/zenodo.24891326)) remain under the MIT License.
 
 ## Acknowledgements
 

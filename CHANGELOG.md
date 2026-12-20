@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2 — 2026-12-20
+
+### Changed
+
+- **Licence.** From this version CANOPI is released under the PolyForm Noncommercial License
+  1.0.0: free for research and non-commercial use; commercial use needs a separate licence from
+  the author. Versions 1.1 and earlier stay under the MIT License.
+
 ## 1.1 — 2026-12-06
 
 Release used for the results of the revised paper.
